@@ -24,6 +24,7 @@ export default function Dashboard({ botState, settings, refresh }) {
     const [price, setPrice] = useState(null);
     const [candles, setCandles] = useState([]);
     const [analysis, setAnalysis] = useState(null);
+    const [chartError, setChartError] = useState(null);
     const [signals, setSignals] = useState([]);
     const [news, setNews] = useState({ events: [], pause: null, error: null });
     const [configured, setConfigured] = useState(true);
@@ -51,10 +52,23 @@ export default function Dashboard({ botState, settings, refresh }) {
     const loadCandles = useCallback(async (tf) => {
         try {
             const { data } = await endpoints.candles(symbol, tf, 200);
-            setCandles(data?.data || []);
+            if (data?.configured === false) {
+                setCandles([]);
+                setChartError("MetaApi non configuré.");
+                return;
+            }
+            if (data?.error) {
+                setCandles([]);
+                setChartError(data.error);
+                return;
+            }
+            const list = data?.data || [];
+            setCandles(list);
+            setChartError(list.length === 0 ? "Aucune bougie reçue pour cette période." : null);
         } catch (err) {
             console.error("Failed to load candles:", err);
             setCandles([]);
+            setChartError("Erreur de chargement des bougies.");
         }
     }, [symbol]);
 
@@ -195,7 +209,7 @@ export default function Dashboard({ botState, settings, refresh }) {
                         />
                     </div>
                 </div>
-                <SMCChart candles={candles} analysis={analysis} />
+                <SMCChart candles={candles} analysis={analysis} errorMessage={chartError} />
                 <button
                     type="button"
                     onClick={onAnalyze}

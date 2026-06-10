@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
-from fastapi import APIRouter, BackgroundTasks, FastAPI, HTTPException, Body
+from fastapi import APIRouter, FastAPI, HTTPException, Body
 from pydantic import BaseModel, Field
 from starlette.middleware.cors import CORSMiddleware
 
@@ -51,6 +51,23 @@ async def _on_startup() -> None:
             await metaapi_client.configure(s["metaapi_token"], s["metaapi_account_id"])
         except Exception as e:
             logger.warning("MetaApi configure failed: %s", e)
+    # Recover orphaned backtests (running/pending from a previous process)
+    try:
+        from store import get_db
+        db = get_db()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        n = await db.backtests.update_many(
+            {"status": {"$in": ["running", "pending"]}},
+            {"$set": {
+                "status": "error",
+                "error": "Backtest interrompu (redémarrage du serveur).",
+                "finished_at": now_iso,
+            }},
+        )
+        if n.modified_count:
+            logger.info("Recovered %d orphan backtests as error.", n.modified_count)
+    except Exception:
+        logger.exception("Orphan backtest recovery failed")
 
 
 @app.on_event("shutdown")
@@ -177,9 +194,25 @@ async def get_candles(symbol: str, timeframe: str = "M5", limit: int = 200) -> D
         return {"configured": False, "data": []}
     try:
         candles = await metaapi_client.get_candles(symbol, timeframe, None, min(limit, 1000))
-        return {"configured": True, "data": candles}
+        # Convert datetime objects to ISO strings for JSON
+        out = []
+        for c in candles:
+            t = c.get("time")
+            if hasattr(t, "isoformat"):
+                t = t.isoformat()
+            out.append({
+                "time": t,
+                "open": float(c["open"]),
+                "high": float(c["high"]),
+                "low": float(c["low"]),
+                "close": float(c["close"]),
+            })
+        return {"configured": True, "data": out}
     except MetaApiConnectionError as e:
         return {"configured": True, "data": [], "error": str(e)}
+    except Exception as e:
+        logger.exception("get_candles failed")
+        return {"configured": True, "data": [], "error": f"{type(e).__name__}: {e}"}
 
 
 # ---------------- bot start/stop ----------------
@@ -347,106 +380,142 @@ class BacktestPayload(BaseModel):
     spread_points: float = 25.0
 
 
-@api.post("/backtest")
-async def start_backtest(payload: BacktestPayload, background_tasks: BackgroundTasks) -> Dict[str, Any]:
-    bt_id = str(uuid.uuid4())
-    bt = {
-        "id": bt_id,
-        "status": "pending",
-        "progress": 0.0,
-        "symbol": payload.symbol,
-        "start_date": payload.start_date,
-        "end_date": payload.end_date,
-        "mode": payload.mode,
-        "spread_points": payload.spread_points,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "trades": [],
-        "metrics": {},
-        "equity_curve": [],
-    }
-    await store.save_backtest(bt)
-    background_tasks.add_task(_run_backtest_task, bt_id, payload.model_dump())
-    return {"id": bt_id, "status": "pending"}
+BACKTEST_GLOBAL_TIMEOUT_SECONDS = 15 * 60  # 15 minutes
+_running_backtests: Dict[str, asyncio.Task] = {}
 
 
 async def _run_backtest_task(bt_id: str, req: Dict[str, Any]) -> None:
+    """Wrapper enforcing global timeout + try/except. Stores any error in DB."""
+    try:
+        await asyncio.wait_for(
+            _execute_backtest(bt_id, req),
+            timeout=BACKTEST_GLOBAL_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        await _fail_backtest(bt_id, f"Timeout global ({BACKTEST_GLOBAL_TIMEOUT_SECONDS // 60} min) atteint.")
+    except asyncio.CancelledError:
+        await _fail_backtest(bt_id, "Backtest annulé par l'utilisateur.")
+        raise
+    except Exception as e:
+        logger.exception("Backtest %s crashed", bt_id)
+        await _fail_backtest(bt_id, f"{type(e).__name__}: {e}")
+    finally:
+        _running_backtests.pop(bt_id, None)
+
+
+async def _fail_backtest(bt_id: str, error: str) -> None:
+    bt = await store.get_backtest(bt_id)
+    if not bt:
+        return
+    bt["status"] = "error"
+    bt["error"] = error
+    bt["finished_at"] = datetime.now(timezone.utc).isoformat()
+    await store.save_backtest(bt)
+    await _notify("error", "bot_stop", "Backtest échoué", error[:200])
+
+
+async def _execute_backtest(bt_id: str, req: Dict[str, Any]) -> None:
     bt = await store.get_backtest(bt_id)
     if not bt:
         return
     s = await store.get_settings()
     bt["status"] = "running"
     bt["progress"] = 0.0
+    bt["progress_label"] = "Initialisation…"
+    bt["error"] = None
     await store.save_backtest(bt)
 
-    # Fetch M1 candles for the date range
     if not metaapi_client.is_configured():
-        bt["status"] = "error"
-        bt["error"] = "MetaApi non configuré — impossible de récupérer l'historique."
-        bt["finished_at"] = datetime.now(timezone.utc).isoformat()
-        await store.save_backtest(bt)
-        await _notify("error", "bot_stop", "Backtest échoué", bt["error"])
+        await _fail_backtest(bt_id, "MetaApi non configuré — impossible de récupérer l'historique.")
         return
 
-    try:
-        # Fetch M1 history in chunks (limit 1000 per call)
-        from datetime import datetime as dt
-        start_dt = dt.fromisoformat(req["start_date"]).replace(tzinfo=timezone.utc)
-        end_dt = dt.fromisoformat(req["end_date"]).replace(tzinfo=timezone.utc)
-        all_candles: List[Dict[str, Any]] = []
-        cursor = end_dt
-        safety = 0
-        while cursor > start_dt and safety < 300:
-            chunk = await metaapi_client.get_candles(req["symbol"], "1m", cursor, 1000)
-            if not chunk:
-                break
-            all_candles = chunk + all_candles
-            # Step cursor backwards
-            try:
-                oldest = chunk[0].get("time") or chunk[0].get("brokerTime")
-                cursor = dt.fromisoformat(str(oldest).replace("Z", "+00:00"))
-            except Exception:
-                break
-            safety += 1
-        # Filter to range and sort
-        candles_filtered: List[Dict[str, Any]] = []
-        for c in all_candles:
-            t = c.get("time") or c.get("brokerTime")
-            try:
-                td = dt.fromisoformat(str(t).replace("Z", "+00:00"))
-            except Exception:
-                continue
-            if start_dt <= td <= end_dt:
-                candles_filtered.append({
-                    "time": td.isoformat(), "open": float(c["open"]),
-                    "high": float(c["high"]), "low": float(c["low"]),
-                    "close": float(c["close"]),
-                })
-        candles_filtered.sort(key=lambda x: x["time"])
+    from datetime import datetime as dt
+    start_dt = dt.fromisoformat(req["start_date"]).replace(tzinfo=timezone.utc)
+    end_dt = dt.fromisoformat(req["end_date"]).replace(tzinfo=timezone.utc)
+    if end_dt <= start_dt:
+        await _fail_backtest(bt_id, "Plage de dates invalide (fin ≤ début).")
+        return
 
-        async def on_progress(pct: float) -> None:
-            cur = await store.get_backtest(bt_id)
-            if cur:
+    days_span = (end_dt - start_dt).days
+    if days_span > 186:
+        await _fail_backtest(bt_id, f"Plage trop longue ({days_span} jours). Maximum 6 mois.")
+        return
+
+    async def on_status(label: str, pct: float) -> None:
+        cur = await store.get_backtest(bt_id)
+        if cur:
+            cur["progress_label"] = label
+            if pct > 0:
                 cur["progress"] = round(pct, 1)
-                cur["status"] = "running"
-                await store.save_backtest(cur)
+            await store.save_backtest(cur)
 
-        result = await bt_engine.run_backtest(req, candles_filtered, on_progress=on_progress, settings=s)
-        bt["status"] = "done"
-        bt["progress"] = 100.0
-        bt["trades"] = result["trades"]
-        bt["metrics"] = result["metrics"]
-        bt["equity_curve"] = result["equity_curve"]
-        bt["finished_at"] = datetime.now(timezone.utc).isoformat()
-        await store.save_backtest(bt)
-        await _notify("success", "bot_stop", "Backtest terminé",
-                      f"{result['metrics'].get('trades_count', 0)} trades · "
-                      f"winrate {result['metrics'].get('winrate', 0)}%")
-    except Exception as e:
-        logger.exception("Backtest failed")
-        bt["status"] = "error"
-        bt["error"] = str(e)
-        bt["finished_at"] = datetime.now(timezone.utc).isoformat()
-        await store.save_backtest(bt)
+    candles = await bt_engine.download_m1_history(
+        metaapi_client, req["symbol"], start_dt, end_dt, on_status=on_status,
+    )
+    if not candles:
+        await _fail_backtest(bt_id, "Aucune bougie M1 récupérée pour la plage demandée.")
+        return
+
+    await on_status(f"Replay SMC sur {len(candles)} bougies M1…", 0.0)
+
+    async def on_progress(pct: float) -> None:
+        cur = await store.get_backtest(bt_id)
+        if cur:
+            cur["progress"] = round(pct, 1)
+            cur["progress_label"] = f"Replay SMC… {pct:.0f}%"
+            await store.save_backtest(cur)
+
+    result = await bt_engine.run_backtest(req, candles, on_progress=on_progress, settings=s)
+
+    bt = await store.get_backtest(bt_id) or bt
+    bt["status"] = "done"
+    bt["progress"] = 100.0
+    bt["progress_label"] = "Terminé"
+    bt["trades"] = result["trades"]
+    bt["metrics"] = result["metrics"]
+    bt["equity_curve"] = result["equity_curve"]
+    bt["finished_at"] = datetime.now(timezone.utc).isoformat()
+    await store.save_backtest(bt)
+    await _notify(
+        "success", "bot_stop", "Backtest terminé",
+        f"{result['metrics'].get('trades_count', 0)} trades · "
+        f"winrate {result['metrics'].get('winrate', 0)}%",
+    )
+
+
+@api.post("/backtest")
+async def start_backtest(payload: BacktestPayload) -> Dict[str, Any]:
+    bt_id = str(uuid.uuid4())
+    bt = {
+        "id": bt_id, "status": "pending", "progress": 0.0, "progress_label": "En file d'attente…",
+        "symbol": payload.symbol, "start_date": payload.start_date, "end_date": payload.end_date,
+        "mode": payload.mode, "spread_points": payload.spread_points,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "trades": [], "metrics": {}, "equity_curve": [],
+    }
+    await store.save_backtest(bt)
+    task = asyncio.create_task(_run_backtest_task(bt_id, payload.model_dump()))
+    _running_backtests[bt_id] = task
+    return {"id": bt_id, "status": "pending"}
+
+
+@api.delete("/backtest/{bt_id}")
+async def cancel_or_delete_backtest(bt_id: str) -> Dict[str, Any]:
+    """Cancel a running backtest OR delete a finished one."""
+    task = _running_backtests.get(bt_id)
+    if task and not task.done():
+        task.cancel()
+        try:
+            await asyncio.wait_for(task, timeout=2.0)
+        except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+            pass
+        await _fail_backtest(bt_id, "Backtest annulé par l'utilisateur.")
+        return {"id": bt_id, "cancelled": True}
+
+    # Otherwise delete from DB
+    from store import get_db
+    res = await get_db().backtests.delete_one({"id": bt_id})
+    return {"id": bt_id, "deleted": res.deleted_count > 0}
 
 
 @api.get("/backtest/{bt_id}")

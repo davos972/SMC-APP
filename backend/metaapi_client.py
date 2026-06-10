@@ -111,17 +111,26 @@ class MetaApiWrapper:
         price = await self._connection.get_symbol_price(symbol)
         return price
 
+    @staticmethod
+    def _normalize_timeframe(tf: str) -> str:
+        """Map our internal labels (M5, H1, M1, M15) to MetaApi format (5m, 1h, 1m, 15m)."""
+        m = {
+            "M1": "1m", "M2": "2m", "M3": "3m", "M4": "4m", "M5": "5m",
+            "M6": "6m", "M10": "10m", "M12": "12m", "M15": "15m", "M20": "20m",
+            "M30": "30m",
+            "H1": "1h", "H2": "2h", "H3": "3h", "H4": "4h", "H6": "6h", "H8": "8h", "H12": "12h",
+            "D1": "1d", "W1": "1w", "MN1": "1mn",
+        }
+        if tf in m:
+            return m[tf]
+        return tf  # already in MetaApi format
+
     async def get_candles(self, symbol: str, timeframe: str, start_time=None, limit: int = 500) -> List[Dict[str, Any]]:
         """Fetch historical candles via REST endpoint exposed by SDK."""
         await self._connect()
-        # The SDK exposes get_historical_candles via the account
-        try:
-            candles = await self._account.get_historical_candles(symbol, timeframe, start_time, limit)
-            return candles or []
-        except AttributeError:
-            # fallback to client api method names
-            candles = await self._connection.get_candles(symbol, timeframe, start_time, limit)
-            return candles or []
+        tf = self._normalize_timeframe(timeframe)
+        candles = await self._account.get_historical_candles(symbol, tf, start_time, limit)
+        return candles or []
 
     async def place_order(self, symbol: str, side: str, volume: float, sl: float, tp: float,
                            magic: int = 990077, comment: str = "GFSMC") -> Dict[str, Any]:

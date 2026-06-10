@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Play, History as HistoryIcon } from "lucide-react";
+import { Play, History as HistoryIcon, X, Trash2 } from "lucide-react";
 import SegmentedControl from "../components/SegmentedControl";
 import { endpoints } from "../api/client";
 import { fmtMoney, fmtPct, fmtPrice, fmtDate, fmtTime } from "../lib/format";
@@ -59,6 +59,29 @@ export default function Backtest({ settings }) {
         }
     };
 
+    const onCancel = async (id) => {
+        try {
+            await endpoints.cancelBacktest(id);
+            toast("Backtest annulé");
+            setPolling(false);
+            const { data } = await endpoints.getBacktest(id);
+            setCurrent(data);
+        } catch (e) {
+            toast.error("Échec de l'annulation");
+        }
+    };
+
+    const onDelete = async (id, clearCurrent = false) => {
+        try {
+            await endpoints.cancelBacktest(id);
+            if (clearCurrent) setCurrent(null);
+            endpoints.listBacktests().then(({ data }) => setHistory(data || []));
+            toast("Backtest supprimé");
+        } catch (e) {
+            toast.error("Échec de la suppression");
+        }
+    };
+
     return (
         <div className="space-y-4 animate-fade-in" data-testid="backtest-page">
             <div className="bg-panel border border-bd rounded-card p-4 space-y-4">
@@ -112,14 +135,44 @@ export default function Backtest({ settings }) {
                     <div className="space-y-2 pt-2 border-t border-bd" data-testid="backtest-progress">
                         <div className="flex items-center justify-between text-xs">
                             <span className="text-text-secondary uppercase tracking-widest font-bold">
-                                {current.status === "running" ? "Progression" : current.status}
+                                {({pending: "En file…", running: "Progression", done: "Terminé", error: "Échec"})[current.status] || current.status}
                             </span>
                             <span className="num">{current.progress?.toFixed(0) || 0}%</span>
                         </div>
                         <div className="w-full h-2 bg-bg rounded-full overflow-hidden">
                             <div className="h-full bg-gold transition-all" style={{ width: `${current.progress || 0}%` }} />
                         </div>
-                        {current.error && <div className="text-sm text-red mt-2">{current.error}</div>}
+                        {current.progress_label && (
+                            <div className="text-xs text-text-secondary" data-testid="backtest-progress-label">
+                                {current.progress_label}
+                            </div>
+                        )}
+                        {current.error && (
+                            <div className="text-sm text-red bg-red/10 border border-red/30 rounded-xl p-3 mt-2" data-testid="backtest-error">
+                                <div className="font-semibold mb-1">Erreur :</div>
+                                <div className="text-text-secondary break-words">{current.error}</div>
+                            </div>
+                        )}
+                        {(current.status === "running" || current.status === "pending") && (
+                            <button
+                                type="button"
+                                onClick={() => onCancel(current.id)}
+                                className="w-full mt-2 py-2 border border-red/40 text-red rounded-xl text-sm font-semibold flex items-center justify-center gap-2 hover:bg-red/10 transition-colors"
+                                data-testid="cancel-backtest-button"
+                            >
+                                <X className="w-4 h-4" /> Annuler le backtest
+                            </button>
+                        )}
+                        {(current.status === "error" || current.status === "done") && (
+                            <button
+                                type="button"
+                                onClick={() => onDelete(current.id, true)}
+                                className="w-full mt-2 py-2 border border-bd text-text-secondary rounded-xl text-sm flex items-center justify-center gap-2 hover:border-red/40 hover:text-red transition-colors"
+                                data-testid="delete-current-backtest-button"
+                            >
+                                <Trash2 className="w-4 h-4" /> Supprimer ce backtest
+                            </button>
+                        )}
                     </div>
                 )}
             </div>
@@ -154,15 +207,31 @@ export default function Backtest({ settings }) {
                     <div className="space-y-2" data-testid="backtest-history">
                         {history.map((h) => (
                             <div key={h.id} className="flex items-center justify-between py-2 border-b border-bd last:border-0">
-                                <div className="text-sm">
-                                    <div>{fmtDate(h.start_date)} → {fmtDate(h.end_date)}</div>
+                                <div className="text-sm flex-1 min-w-0">
+                                    <div className="truncate">{fmtDate(h.start_date)} → {fmtDate(h.end_date)}</div>
                                     <div className="text-xs text-text-secondary">{h.mode} · {h.symbol}</div>
+                                    {h.error && (
+                                        <div className="text-xs text-red mt-0.5 truncate" title={h.error}>{h.error}</div>
+                                    )}
                                 </div>
-                                <span className={`text-xs px-2 py-1 rounded-md ${
-                                    h.status === "done" ? "bg-green/15 text-green" :
-                                    h.status === "error" ? "bg-red/15 text-red" :
-                                    "bg-gold/15 text-gold"
-                                }`}>{h.status}</span>
+                                <div className="flex items-center gap-2 flex-shrink-0">
+                                    <span className={`text-xs px-2 py-1 rounded-md ${
+                                        h.status === "done" ? "bg-green/15 text-green" :
+                                        h.status === "error" ? "bg-red/15 text-red" :
+                                        "bg-gold/15 text-gold"
+                                    }`}>{h.status}</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => onDelete(h.id)}
+                                        className="w-8 h-8 rounded-md border border-bd text-text-secondary hover:text-red hover:border-red/40 flex items-center justify-center transition-colors"
+                                        data-testid={`delete-history-${h.id.slice(0, 8)}`}
+                                        title={h.status === "running" || h.status === "pending" ? "Annuler" : "Supprimer"}
+                                    >
+                                        {h.status === "running" || h.status === "pending"
+                                            ? <X className="w-4 h-4" />
+                                            : <Trash2 className="w-4 h-4" />}
+                                    </button>
+                                </div>
                             </div>
                         ))}
                     </div>

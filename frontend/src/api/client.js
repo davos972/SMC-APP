@@ -27,6 +27,7 @@ export const endpoints = {
     notifications: () => api.get("/notifications"),
     readAllNotifications: () => api.post("/notifications/read-all"),
     news: (currency = "USD") => api.get(`/news?currency=${currency}`),
+    cancelBacktest: (id) => api.delete(`/backtest/${id}`),
     startBacktest: (payload) => api.post("/backtest", payload),
     getBacktest: (id) => api.get(`/backtest/${id}`),
     listBacktests: () => api.get("/backtests"),
