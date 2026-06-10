@@ -176,7 +176,7 @@ export default function Dashboard({ botState, settings, refresh }) {
                             {priceVal ? fmtPrice(priceVal) : "—"}
                         </span>
                     </div>
-                    <div className="flex-shrink-0">
+                    <div className="flex-shrink-0 w-[160px]">
                         <SegmentedControl
                             options={[{ value: "H1", label: "H1" }, { value: "M5", label: "M5" }, { value: "M1", label: "M1" }]}
                             value={timeframe}
