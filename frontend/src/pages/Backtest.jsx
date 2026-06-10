@@ -5,6 +5,11 @@ import SegmentedControl from "../components/SegmentedControl";
 import { endpoints } from "../api/client";
 import { fmtMoney, fmtPct, fmtPrice, fmtDate, fmtTime } from "../lib/format";
 
+const MODE_OPTIONS = [
+    { value: "intraday", label: "Intraday (H1 → M5)" },
+    { value: "scalping", label: "Scalping (M15 → M1)" },
+];
+
 export default function Backtest({ settings }) {
     const [from, setFrom] = useState(() => new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10));
     const [to, setTo] = useState(() => new Date().toISOString().slice(0, 10));
@@ -32,7 +37,7 @@ export default function Backtest({ settings }) {
                     if (data.status === "done") toast.success("Backtest terminé");
                     if (data.status === "error") toast.error(data.error || "Erreur backtest");
                 }
-            } catch (e) { /* ignore */ }
+            } catch (err) { console.error("Backtest poll failed:", err); }
         }, 1500);
         return () => clearInterval(t);
     }, [polling, current?.id]);
@@ -81,10 +86,7 @@ export default function Backtest({ settings }) {
                     <SegmentedControl
                         value={mode}
                         onChange={setMode}
-                        options={[
-                            { value: "intraday", label: "Intraday (H1 → M5)" },
-                            { value: "scalping", label: "Scalping (M15 → M1)" },
-                        ]}
+                        options={MODE_OPTIONS}
                         testid="backtest-mode"
                     />
                 </div>

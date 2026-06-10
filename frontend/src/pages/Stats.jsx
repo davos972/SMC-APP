@@ -66,7 +66,7 @@ function byDay(signals) {
             const d = new Date(s.time);
             const idx = (d.getDay() + 6) % 7; // Monday=0
             counts[days[idx]] += 1;
-        } catch { /* skip invalid time */ }
+        } catch (err) { console.error("Invalid signal time:", err); }
     });
     return counts;
 }

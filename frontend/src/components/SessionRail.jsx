@@ -35,7 +35,7 @@ export default function SessionRail({ rail }) {
                 {/* Hour ticks */}
                 <div className="absolute inset-0 flex">
                     {Array.from({ length: 24 }).map((_, i) => (
-                        <div key={i} className="flex-1 border-r border-bd/40 last:border-none" />
+                        <div key={`tick-${i}`} className="flex-1 border-r border-bd/40 last:border-none" />
                     ))}
                 </div>
                 {/* London window */}

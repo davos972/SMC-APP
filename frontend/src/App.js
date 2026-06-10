@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/set-state-in-effect */
 import React, { useEffect, useState, useCallback } from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { Toaster } from "sonner";
@@ -8,6 +9,10 @@ import Stats from "./pages/Stats";
 import Settings from "./pages/Settings";
 import { endpoints } from "./api/client";
 
+const TOASTER_OPTIONS = {
+    style: { background: "#151B24", border: "1px solid #242E3D", color: "#E9ECF2" },
+};
+
 function App() {
     const [settings, setSettings] = useState(null);
     const [botState, setBotState] = useState(null);
@@ -17,8 +22,8 @@ function App() {
             const [s, b] = await Promise.all([endpoints.settings(), endpoints.botState()]);
             setSettings(s.data);
             setBotState(b.data);
-        } catch (e) {
-            console.error(e);
+        } catch (err) {
+            console.error("Refresh failed:", err);
         }
     }, []);
 
@@ -38,9 +43,7 @@ function App() {
                     <Route path="/settings" element={<Settings settings={settings} refresh={refresh} />} />
                 </Routes>
             </AppShell>
-            <Toaster theme="dark" position="top-center" toastOptions={{
-                style: { background: "#151B24", border: "1px solid #242E3D", color: "#E9ECF2" },
-            }} />
+            <Toaster theme="dark" position="top-center" toastOptions={TOASTER_OPTIONS} />
         </BrowserRouter>
     );
 }

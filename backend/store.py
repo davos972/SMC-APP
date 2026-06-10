@@ -14,9 +14,11 @@ _mongo: Optional[AsyncIOMotorClient] = None
 
 def get_db():
     global _mongo
-    if _mongo is None:
-        _mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
-    return _mongo[os.environ["DB_NAME"]]
+    client = _mongo
+    if client is None:
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        _mongo = client
+    return client[os.environ["DB_NAME"]]
 
 
 # ---------- Settings ----------

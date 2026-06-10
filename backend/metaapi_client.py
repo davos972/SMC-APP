@@ -126,19 +126,16 @@ class MetaApiWrapper:
     async def place_order(self, symbol: str, side: str, volume: float, sl: float, tp: float,
                            magic: int = 990077, comment: str = "GFSMC") -> Dict[str, Any]:
         await self._connect()
+        opts = {"magic": magic, "comment": comment}
         if side == "buy":
-            res = await self._connection.create_market_buy_order(
-                symbol=symbol, volume=volume, stop_loss=sl, take_profit=tp,
-                options={"magic": magic, "comment": comment},
+            return await self._connection.create_market_buy_order(
+                symbol=symbol, volume=volume, stop_loss=sl, take_profit=tp, options=opts,
             )
-        elif side == "sell":
-            res = await self._connection.create_market_sell_order(
-                symbol=symbol, volume=volume, stop_loss=sl, take_profit=tp,
-                options={"magic": magic, "comment": comment},
+        if side == "sell":
+            return await self._connection.create_market_sell_order(
+                symbol=symbol, volume=volume, stop_loss=sl, take_profit=tp, options=opts,
             )
-        else:
-            raise ValueError("side must be 'buy' or 'sell'")
-        return res
+        raise ValueError("side must be 'buy' or 'sell'")
 
     async def close_position(self, position_id: str) -> Dict[str, Any]:
         await self._connect()

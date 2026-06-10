@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/set-state-in-effect */
 import React, { useEffect, useState, useCallback } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, X } from "lucide-react";
@@ -9,6 +10,12 @@ import SegmentedControl from "../components/SegmentedControl";
 import SignalLog from "../components/SignalLog";
 import { endpoints } from "../api/client";
 import { fmtMoney, fmtPrice, fmtPnL, fmtTime } from "../lib/format";
+
+const TIMEFRAME_OPTIONS = [
+    { value: "H1", label: "H1" },
+    { value: "M5", label: "M5" },
+    { value: "M1", label: "M1" },
+];
 
 export default function Dashboard({ botState, settings, refresh }) {
     const [timeframe, setTimeframe] = useState("M5");
@@ -36,8 +43,8 @@ export default function Dashboard({ botState, settings, refresh }) {
             setPrice(pr.data?.data || null);
             setSignals(sig.data || []);
             setNews(nw.data || { events: [], pause: null });
-        } catch (e) {
-            console.error(e);
+        } catch (err) {
+            console.error("Dashboard load failed:", err);
         }
     }, [symbol]);
 
@@ -45,7 +52,10 @@ export default function Dashboard({ botState, settings, refresh }) {
         try {
             const { data } = await endpoints.candles(symbol, tf, 200);
             setCandles(data?.data || []);
-        } catch { setCandles([]); }
+        } catch (err) {
+            console.error("Failed to load candles:", err);
+            setCandles([]);
+        }
     }, [symbol]);
 
     useEffect(() => {
@@ -178,7 +188,7 @@ export default function Dashboard({ botState, settings, refresh }) {
                     </div>
                     <div className="flex-shrink-0 w-[160px]">
                         <SegmentedControl
-                            options={[{ value: "H1", label: "H1" }, { value: "M5", label: "M5" }, { value: "M1", label: "M1" }]}
+                            options={TIMEFRAME_OPTIONS}
                             value={timeframe}
                             onChange={setTimeframe}
                             testid="timeframe-select"
@@ -266,8 +276,8 @@ function NewsList({ events }) {
     }
     return (
         <div className="space-y-2">
-            {events.slice(0, 5).map((e, i) => (
-                <div key={i} className="flex items-center gap-3 py-1" data-testid="news-row">
+            {events.slice(0, 5).map((e) => (
+                <div key={`${e.date}-${e.title}`} className="flex items-center gap-3 py-1" data-testid="news-row">
                     <span className={`w-2 h-2 rounded-full ${
                         e.impact === "high" ? "bg-red" : e.impact === "medium" ? "bg-gold" : "bg-text-secondary"
                     }`} />

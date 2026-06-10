@@ -76,7 +76,7 @@ export default function SMCChart({ candles, analysis, height = 320 }) {
                     text: e.kind,
                 });
             });
-            try { seriesRef.current.setMarkers && seriesRef.current.setMarkers(markers); } catch { /* markers unsupported */ }
+            try { seriesRef.current.setMarkers && seriesRef.current.setMarkers(markers); } catch (err) { console.error("setMarkers failed:", err); }
         }
         // Fit content
         chartRef.current?.timeScale().fitContent();

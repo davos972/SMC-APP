@@ -323,10 +323,10 @@ def _synthetic_candles(n: int = 120, seed: float = 1900.0) -> List[Dict[str, Any
         o = price
         c = price + delta
         h = max(o, c) + 0.5
-        l = min(o, c) - 0.5
+        lo = min(o, c) - 0.5
         candles.append({
             "time": (t0 + timedelta(minutes=5 * i)).isoformat(),
-            "open": float(o), "high": float(h), "low": float(l), "close": float(c),
+            "open": float(o), "high": float(h), "low": float(lo), "close": float(c),
         })
         price = c
     return candles

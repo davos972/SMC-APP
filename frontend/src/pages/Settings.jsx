@@ -1,8 +1,24 @@
+/* eslint-disable react-hooks/set-state-in-effect */
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Lock, AlertTriangle, Save, Plug, CheckCircle2 } from "lucide-react";
 import SegmentedControl from "../components/SegmentedControl";
 import { endpoints } from "../api/client";
+
+const TRADING_MODE_OPTIONS = [
+    { value: "intraday", label: "Intraday (H1 → M5)" },
+    { value: "scalping", label: "Scalping (M15 → M1)" },
+];
+
+const RESUME_POLICY_OPTIONS = [
+    { value: "next_session", label: "Prochaine session" },
+    { value: "next_day", label: "Lendemain" },
+];
+
+const ACCOUNT_TYPE_OPTIONS = [
+    { value: "demo", label: "Démo" },
+    { value: "real", label: "Réel", icon: <Lock className="w-3.5 h-3.5" /> },
+];
 
 export default function Settings({ settings, refresh }) {
     const [local, setLocal] = useState(null);
@@ -86,10 +102,7 @@ export default function Settings({ settings, refresh }) {
                     <SegmentedControl
                         value={local.account_type}
                         onChange={onAccountTypeChange}
-                        options={[
-                            { value: "demo", label: "Démo" },
-                            { value: "real", label: "Réel", icon: <Lock className="w-3.5 h-3.5" /> },
-                        ]}
+                        options={ACCOUNT_TYPE_OPTIONS}
                         testid="settings-account-type"
                     />
                 </Field>
@@ -128,10 +141,7 @@ export default function Settings({ settings, refresh }) {
                     <SegmentedControl
                         value={local.trading_mode}
                         onChange={(v) => set("trading_mode", v)}
-                        options={[
-                            { value: "intraday", label: "Intraday (H1 → M5)" },
-                            { value: "scalping", label: "Scalping (M15 → M1)" },
-                        ]}
+                        options={TRADING_MODE_OPTIONS}
                         testid="settings-trading-mode"
                     />
                 </Field>
@@ -162,10 +172,7 @@ export default function Settings({ settings, refresh }) {
                     <SegmentedControl
                         value={local.resume_policy}
                         onChange={(v) => set("resume_policy", v)}
-                        options={[
-                            { value: "next_session", label: "Prochaine session" },
-                            { value: "next_day", label: "Lendemain" },
-                        ]}
+                        options={RESUME_POLICY_OPTIONS}
                         testid="settings-resume-policy"
                     />
                 </Field>
