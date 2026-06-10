@@ -2,81 +2,147 @@ import React, { useEffect, useRef, useState, useCallback } from "react";
 import { createChart, CandlestickSeries, LineSeries } from "lightweight-charts";
 import { AlertTriangle } from "lucide-react";
 
+const COLORS = {
+    bgBull: "rgba(63, 182, 139, 0.20)",
+    borderBull: "rgba(63, 182, 139, 0.95)",
+    bgBear: "rgba(224, 99, 94, 0.20)",
+    borderBear: "rgba(224, 99, 94, 0.95)",
+    bgOB: "rgba(227, 179, 65, 0.12)",
+    borderOB: "rgba(227, 179, 65, 0.95)",
+    bos: "#3B82F6",
+    sweep: "#E0635E",
+};
+
+const toUnixTime = (t) => (typeof t === "number" ? t : Math.floor(new Date(t).getTime() / 1000));
+
 /**
  * SMC chart powered by lightweight-charts.
- * - Candles fed from MetaApi via /api/candles
- * - Order Blocks drawn as gold dashed rectangles (HTML overlay)
- * - FVG drawn as blue translucent zones (HTML overlay)
- * - Liquidity sweeps as red dot markers on the series
- * - BOS as green dashed horizontal price-lines with label
- * Shows an error overlay when candles are empty / not configured.
+ *  - FVG : rectangles with solid border (green for bullish, red for bearish), semi-transparent fill,
+ *    extending from gap origin rightward until filled (or to chart edge if still valid).
+ *  - Order Blocks : dashed yellow border, very light yellow fill, extending until mitigated.
+ *  - Sweeps : red arrows pointing at the wick extremity, with "SWEEP" label.
+ *  - BOS / CHoCH : blue dashed horizontal line from origin swing to break candle, with label.
+ *  - Mitigated/filled zones are kept at very low opacity so they remain visible historically.
  */
 export default function SMCChart({ candles, analysis, height = 320, errorMessage }) {
     const containerRef = useRef(null);
-    const overlayRef = useRef(null);
     const chartRef = useRef(null);
     const seriesRef = useRef(null);
-    const priceLinesRef = useRef([]);
+    const lineSeriesRef = useRef([]); // BOS/CHoCH line series
+    const priceLinesRef = useRef([]); // premium/discount mid line
     const [overlayBoxes, setOverlayBoxes] = useState([]);
+    const [overlayLabels, setOverlayLabels] = useState([]);
 
     const recomputeOverlay = useCallback(() => {
         const chart = chartRef.current;
         const series = seriesRef.current;
         if (!chart || !series || !analysis || !candles || candles.length === 0) {
             setOverlayBoxes([]);
+            setOverlayLabels([]);
             return;
         }
         const ts = chart.timeScale();
-        const dataMap = new Map();
-        candles.forEach((c, i) => {
-            const time = typeof c.time === "number" ? c.time : Math.floor(new Date(c.time).getTime() / 1000);
-            dataMap.set(i, time);
-        });
+        const timesByIdx = candles.map((c) => toUnixTime(c.time));
+        const lastTime = timesByIdx[timesByIdx.length - 1];
+        const containerWidth = containerRef.current?.clientWidth || 480;
 
-        const lastIdx = candles.length - 1;
         const boxes = [];
+        const labels = [];
 
-        // Order Blocks (gold dashed rectangles, extended forward)
-        (analysis.order_blocks_htf || []).slice(-4).forEach((ob, k) => {
-            const t1 = dataMap.get(Math.min(ob.start_idx, lastIdx));
-            if (t1 === undefined) return;
-            const x1 = ts.timeToCoordinate(t1);
-            const x2 = ts.timeToCoordinate(dataMap.get(lastIdx));
-            const yTop = series.priceToCoordinate(ob.top);
-            const yBot = series.priceToCoordinate(ob.bottom);
+        const timeToX = (idx) => {
+            const t = timesByIdx[Math.min(idx, timesByIdx.length - 1)];
+            const x = ts.timeToCoordinate(t);
+            return x == null ? null : x;
+        };
+        const priceToY = (price) => {
+            const y = series.priceToCoordinate(price);
+            return y == null ? null : y;
+        };
+
+        // --- Order Blocks (dashed gold) ---
+        (analysis.order_blocks_htf || []).slice(-6).forEach((ob, k) => {
+            const x1 = timeToX(ob.start_idx);
+            // Right edge: mitigated_idx if mitigated else last candle (extend forward)
+            const endIdx = ob.mitigated && ob.mitigated_idx >= 0 ? ob.mitigated_idx : candles.length - 1;
+            const x2raw = timeToX(endIdx);
+            const x2 = ob.mitigated ? x2raw : (x2raw != null ? Math.max(x2raw, containerWidth - 8) : null);
+            const yTop = priceToY(ob.top);
+            const yBot = priceToY(ob.bottom);
             if (x1 == null || x2 == null || yTop == null || yBot == null) return;
+            const opacity = ob.mitigated ? 0.25 : 1;
             boxes.push({
-                key: `ob-${k}`,
-                left: Math.min(x1, x2),
-                top: Math.min(yTop, yBot),
-                width: Math.abs(x2 - x1),
-                height: Math.abs(yBot - yTop),
-                kind: "ob",
-                label: `OB ${ob.direction === "bullish" ? "↑" : "↓"}`,
+                key: `ob-${k}-${ob.start_idx}`,
+                left: Math.min(x1, x2), top: Math.min(yTop, yBot),
+                width: Math.max(2, Math.abs(x2 - x1)), height: Math.max(2, Math.abs(yBot - yTop)),
+                style: {
+                    border: `1.5px dashed ${COLORS.borderOB}`,
+                    background: COLORS.bgOB,
+                    opacity,
+                    borderRadius: 2,
+                },
+                testid: `smc-zone-ob${ob.mitigated ? "-mitigated" : ""}`,
+            });
+            labels.push({
+                key: `ob-l-${k}-${ob.start_idx}`,
+                left: Math.min(x1, x2) + 4,
+                top: Math.min(yTop, yBot) - 14,
+                text: `OB ${ob.direction === "bullish" ? "↑" : "↓"}`,
+                color: COLORS.borderOB,
+                opacity,
             });
         });
 
-        // FVGs (blue translucent zones)
-        (analysis.fvgs_ltf || []).slice(-6).forEach((fvg, k) => {
-            const t1 = dataMap.get(Math.min(fvg.idx, lastIdx));
-            if (t1 === undefined) return;
-            const x1 = ts.timeToCoordinate(t1);
-            const x2 = ts.timeToCoordinate(dataMap.get(lastIdx));
-            const yTop = series.priceToCoordinate(fvg.top);
-            const yBot = series.priceToCoordinate(fvg.bottom);
+        // --- FVG (solid colored border, green/red) ---
+        (analysis.fvgs_ltf || []).slice(-10).forEach((fvg, k) => {
+            const x1 = timeToX(fvg.idx);
+            const endIdx = fvg.filled && fvg.filled_idx >= 0 ? fvg.filled_idx : candles.length - 1;
+            const x2raw = timeToX(endIdx);
+            const x2 = fvg.filled ? x2raw : (x2raw != null ? Math.max(x2raw, containerWidth - 8) : null);
+            const yTop = priceToY(fvg.top);
+            const yBot = priceToY(fvg.bottom);
             if (x1 == null || x2 == null || yTop == null || yBot == null) return;
+            const isBull = fvg.direction === "bullish";
+            const opacity = fvg.filled ? 0.25 : 1;
             boxes.push({
-                key: `fvg-${k}`,
-                left: Math.min(x1, x2),
-                top: Math.min(yTop, yBot),
-                width: Math.abs(x2 - x1),
-                height: Math.abs(yBot - yTop),
-                kind: "fvg",
-                label: "FVG",
+                key: `fvg-${k}-${fvg.idx}`,
+                left: Math.min(x1, x2), top: Math.min(yTop, yBot),
+                width: Math.max(2, Math.abs(x2 - x1)), height: Math.max(2, Math.abs(yBot - yTop)),
+                style: {
+                    border: `1.5px solid ${isBull ? COLORS.borderBull : COLORS.borderBear}`,
+                    background: isBull ? COLORS.bgBull : COLORS.bgBear,
+                    opacity,
+                    borderRadius: 4,
+                },
+                testid: `smc-zone-fvg-${isBull ? "bull" : "bear"}${fvg.filled ? "-filled" : ""}`,
+            });
+            labels.push({
+                key: `fvg-l-${k}-${fvg.idx}`,
+                left: Math.min(x1, x2) + 4,
+                top: Math.min(yTop, yBot) - 14,
+                text: "FVG",
+                color: isBull ? COLORS.borderBull : COLORS.borderBear,
+                opacity,
+            });
+        });
+
+        // --- BOS / CHoCH labels (blue) — line itself drawn via LineSeries below ---
+        (analysis.structure_htf || []).slice(-6).forEach((e, k) => {
+            const xEnd = timeToX(e.idx);
+            const y = priceToY(e.price);
+            if (xEnd == null || y == null) return;
+            labels.push({
+                key: `struct-l-${k}-${e.idx}`,
+                left: xEnd + 4,
+                top: y - 18,
+                text: `${e.kind} ${e.direction === "bullish" ? "↑" : "↓"}`,
+                color: COLORS.bos,
+                bold: true,
+                opacity: 1,
             });
         });
 
         setOverlayBoxes(boxes);
+        setOverlayLabels(labels);
     }, [candles, analysis]);
 
     // Init chart once
@@ -91,7 +157,7 @@ export default function SMCChart({ candles, analysis, height = 320, errorMessage
             localization: { locale: "fr-FR" },
             grid: { vertLines: { color: "#151B24" }, horzLines: { color: "#151B24" } },
             rightPriceScale: { borderColor: "#242E3D" },
-            timeScale: { borderColor: "#242E3D", timeVisible: true, secondsVisible: false },
+            timeScale: { borderColor: "#242E3D", timeVisible: true, secondsVisible: false, rightOffset: 5 },
             crosshair: { mode: 0 },
             width: containerRef.current.clientWidth,
             height,
@@ -99,20 +165,19 @@ export default function SMCChart({ candles, analysis, height = 320, errorMessage
             handleScale: true,
         });
         chartRef.current = chart;
-        const series = chart.addSeries(CandlestickSeries, {
+        seriesRef.current = chart.addSeries(CandlestickSeries, {
             upColor: "#3FB68B", downColor: "#E0635E",
             borderVisible: false,
             wickUpColor: "#3FB68B", wickDownColor: "#E0635E",
         });
-        seriesRef.current = series;
 
         const onResize = () => {
             if (containerRef.current && chartRef.current) {
                 chartRef.current.applyOptions({ width: containerRef.current.clientWidth });
             }
+            recomputeOverlay();
         };
         window.addEventListener("resize", onResize);
-
         const unsubRange = chart.timeScale().subscribeVisibleTimeRangeChange(recomputeOverlay);
         const unsubCrosshair = chart.subscribeCrosshairMove(recomputeOverlay);
 
@@ -126,64 +191,70 @@ export default function SMCChart({ candles, analysis, height = 320, errorMessage
         };
     }, [height, recomputeOverlay]);
 
-    // Update data + markers + price lines when candles/analysis change
+    // Update data + markers + lines when candles/analysis change
     useEffect(() => {
         const series = seriesRef.current;
         const chart = chartRef.current;
         if (!series || !chart || !candles || candles.length === 0) return;
-        const data = candles.map((c) => {
-            const t = c.time;
-            const time = typeof t === "number" ? t : Math.floor(new Date(t).getTime() / 1000);
-            return { time, open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close) };
-        }).sort((a, b) => a.time - b.time);
+        const data = candles.map((c) => ({
+            time: toUnixTime(c.time),
+            open: Number(c.open), high: Number(c.high), low: Number(c.low), close: Number(c.close),
+        })).sort((a, b) => a.time - b.time);
         series.setData(data);
 
-        // Clear previous price lines
+        // Remove previous BOS/CHoCH line series
+        lineSeriesRef.current.forEach((ls) => {
+            try { chart.removeSeries(ls); } catch (e) { /* ignore */ }
+        });
+        lineSeriesRef.current = [];
+        // Remove previous priceLines
         priceLinesRef.current.forEach((pl) => {
             try { series.removePriceLine(pl); } catch (e) { /* ignore */ }
         });
         priceLinesRef.current = [];
 
         if (analysis) {
-            // Sweep markers + structure markers
-            const markers = [];
-            (analysis.sweeps_ltf || []).slice(-6).forEach((s) => {
-                const ts = data[Math.min(s.idx, data.length - 1)]?.time;
-                if (!ts) return;
-                markers.push({
-                    time: ts,
-                    position: s.kind === "high_sweep" ? "aboveBar" : "belowBar",
-                    color: "#E0635E", shape: "circle", text: "SWEEP",
-                });
-            });
-            (analysis.structure_htf || []).slice(-3).forEach((e) => {
-                const ts = data[Math.min(e.idx, data.length - 1)]?.time;
-                if (!ts) return;
-                markers.push({
-                    time: ts,
-                    position: e.direction === "bullish" ? "belowBar" : "aboveBar",
-                    color: e.kind === "BOS" ? "#3FB68B" : "#E3B341",
-                    shape: e.direction === "bullish" ? "arrowUp" : "arrowDown",
-                    text: e.kind,
-                });
-            });
-            try { series.setMarkers && series.setMarkers(markers); } catch (e) { console.error("setMarkers:", e); }
-
-            // BOS as green dashed horizontal price line at the break level
-            (analysis.structure_htf || []).slice(-2).forEach((e) => {
-                if (e.kind !== "BOS") return;
+            // BOS / CHoCH : draw blue dashed line from swing_time to break_time at price
+            (analysis.structure_htf || []).slice(-6).forEach((e) => {
+                if (e.swing_idx < 0 || e.swing_idx >= data.length) return;
+                const t1 = data[Math.min(e.swing_idx, data.length - 1)]?.time;
+                const t2 = data[Math.min(e.idx, data.length - 1)]?.time;
+                if (!t1 || !t2 || t1 === t2) return;
                 try {
-                    const line = series.createPriceLine({
-                        price: e.price,
-                        color: "#3FB68B",
+                    const ls = chart.addSeries(LineSeries, {
+                        color: COLORS.bos,
                         lineWidth: 1,
                         lineStyle: 2, // dashed
-                        axisLabelVisible: true,
-                        title: `BOS ${e.direction === "bullish" ? "↑" : "↓"}`,
+                        priceLineVisible: false,
+                        lastValueVisible: false,
+                        crosshairMarkerVisible: false,
                     });
-                    priceLinesRef.current.push(line);
-                } catch (err) { /* unsupported */ }
+                    ls.setData([
+                        { time: t1, value: e.price },
+                        { time: t2, value: e.price },
+                    ]);
+                    lineSeriesRef.current.push(ls);
+                } catch (err) { console.error("addLineSeries failed:", err); }
             });
+
+            // Sweep markers : red arrows
+            const markers = [];
+            (analysis.sweeps_ltf || []).slice(-12).forEach((s) => {
+                const ts = data[Math.min(s.idx, data.length - 1)]?.time;
+                if (!ts) return;
+                if (s.kind === "high_sweep") {
+                    markers.push({
+                        time: ts, position: "aboveBar",
+                        color: COLORS.sweep, shape: "arrowDown", text: "SWEEP",
+                    });
+                } else {
+                    markers.push({
+                        time: ts, position: "belowBar",
+                        color: COLORS.sweep, shape: "arrowUp", text: "SWEEP",
+                    });
+                }
+            });
+            try { series.setMarkers && series.setMarkers(markers); } catch (e) { console.error("setMarkers:", e); }
 
             // Premium/Discount mid as gold dotted line
             const pd = analysis.premium_discount;
@@ -203,7 +274,8 @@ export default function SMCChart({ candles, analysis, height = 320, errorMessage
         }
 
         chart.timeScale().fitContent();
-        recomputeOverlay();
+        // Defer overlay compute until after the chart settles its layout
+        requestAnimationFrame(recomputeOverlay);
     }, [candles, analysis, recomputeOverlay]);
 
     const showError = errorMessage || (!candles || candles.length === 0);
@@ -212,33 +284,41 @@ export default function SMCChart({ candles, analysis, height = 320, errorMessage
         <div className="w-full bg-bg rounded-card border border-bd overflow-hidden" data-testid="smc-chart">
             <div className="relative" style={{ height }}>
                 <div ref={containerRef} style={{ width: "100%", height: "100%" }} />
-                <div ref={overlayRef} className="absolute inset-0 pointer-events-none" style={{ height }}>
+                <div className="absolute inset-0 pointer-events-none overflow-hidden" style={{ height }}>
                     {overlayBoxes.map((b) => (
                         <div
                             key={b.key}
-                            data-testid={`smc-zone-${b.kind}`}
+                            data-testid={b.testid}
                             style={{
                                 position: "absolute",
                                 left: `${b.left}px`,
                                 top: `${b.top}px`,
                                 width: `${b.width}px`,
                                 height: `${b.height}px`,
-                                border: b.kind === "ob"
-                                    ? "1.5px dashed #E3B341"
-                                    : "1.5px solid rgba(59,130,246,0.6)",
-                                background: b.kind === "ob"
-                                    ? "rgba(227,179,65,0.10)"
-                                    : "rgba(59,130,246,0.12)",
-                                borderRadius: b.kind === "fvg" ? "4px" : "2px",
+                                ...b.style,
+                            }}
+                        />
+                    ))}
+                    {overlayLabels.map((l) => (
+                        <span
+                            key={l.key}
+                            style={{
+                                position: "absolute",
+                                left: `${l.left}px`,
+                                top: `${l.top}px`,
+                                fontSize: 10,
+                                fontWeight: l.bold ? 700 : 600,
+                                color: l.color,
+                                opacity: l.opacity,
+                                background: "rgba(13,17,23,0.65)",
+                                padding: "0 4px",
+                                borderRadius: 3,
+                                whiteSpace: "nowrap",
+                                pointerEvents: "none",
                             }}
                         >
-                            <span style={{
-                                position: "absolute", top: -16, left: 2,
-                                fontSize: 10, fontWeight: 700,
-                                color: b.kind === "ob" ? "#E3B341" : "#60A5FA",
-                                whiteSpace: "nowrap",
-                            }}>{b.label}</span>
-                        </div>
+                            {l.text}
+                        </span>
                     ))}
                 </div>
                 {showError && (
@@ -257,30 +337,53 @@ export default function SMCChart({ candles, analysis, height = 320, errorMessage
                     </div>
                 )}
             </div>
-            <div className="flex flex-wrap items-center gap-4 px-3 py-2 border-t border-bd text-xs text-text-secondary">
-                <Legend color="#E3B341" dashed label="Order Block" />
-                <Legend color="#3B82F6" label="FVG" />
-                <Legend color="#E0635E" dot label="Sweep" />
-                <Legend color="#3FB68B" dashed label="BOS" />
-            </div>
+            <Legend />
         </div>
     );
 }
 
-function Legend({ color, label, dashed, dot }) {
+function Legend() {
     return (
-        <div className="flex items-center gap-1.5">
-            {dot ? (
-                <span className="w-2.5 h-2.5 rounded-full" style={{ background: color }} />
-            ) : (
-                <span
-                    className="w-5 h-2.5 rounded-sm"
-                    style={dashed
-                        ? { border: `1.5px dashed ${color}` }
-                        : { background: `${color}33`, border: `1px solid ${color}66` }}
-                />
-            )}
-            <span>{label}</span>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-3 gap-y-1.5 px-3 py-2 border-t border-bd text-[11px] text-text-secondary">
+            <LegendItem label="FVG haussier" border={COLORS.borderBull} bg={COLORS.bgBull} />
+            <LegendItem label="FVG baissier" border={COLORS.borderBear} bg={COLORS.bgBear} />
+            <LegendItem label="Order Block" border={COLORS.borderOB} bg={COLORS.bgOB} dashed />
+            <LegendItem label="BOS/CHoCH" line color={COLORS.bos} />
+            <LegendItem label="Sweep" arrow color={COLORS.sweep} />
+        </div>
+    );
+}
+
+function LegendItem({ label, border, bg, dashed, line, arrow, color }) {
+    let swatch;
+    if (line) {
+        swatch = (
+            <span
+                style={{ width: 16, height: 0, borderTop: `1.5px dashed ${color}`, display: "inline-block" }}
+                aria-hidden
+            />
+        );
+    } else if (arrow) {
+        swatch = (
+            <span style={{ color, fontSize: 14, lineHeight: 1, fontWeight: 700 }} aria-hidden>↓</span>
+        );
+    } else {
+        swatch = (
+            <span
+                style={{
+                    width: 16, height: 10, display: "inline-block",
+                    border: dashed ? `1.2px dashed ${border}` : `1.2px solid ${border}`,
+                    background: bg,
+                    borderRadius: 2,
+                }}
+                aria-hidden
+            />
+        );
+    }
+    return (
+        <div className="flex items-center gap-1.5 min-w-0">
+            {swatch}
+            <span className="truncate">{label}</span>
         </div>
     );
 }

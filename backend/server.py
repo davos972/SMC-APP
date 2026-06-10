@@ -293,7 +293,22 @@ async def run_analysis(symbol: str = Body(default="XAUUSD", embed=True),
     except MetaApiConnectionError as e:
         return {"configured": True, "error": str(e), "result": None}
 
-    result = analyze(htf_candles, ltf_candles,
+    # Normalize candle times to ISO strings for JSON
+    def _norm(arr):
+        out = []
+        for c in arr:
+            t = c.get("time")
+            if hasattr(t, "isoformat"):
+                t = t.isoformat()
+            out.append({
+                "time": t, "open": float(c["open"]), "high": float(c["high"]),
+                "low": float(c["low"]), "close": float(c["close"]),
+            })
+        return out
+
+    htf_norm = _norm(htf_candles)
+    ltf_norm = _norm(ltf_candles)
+    result = analyze(htf_norm, ltf_norm,
                      fractal_n=int(s.get("fractal_n", 3)),
                      min_rr=float(s.get("min_rr", 2.0)))
 
@@ -314,7 +329,51 @@ async def run_analysis(symbol: str = Body(default="XAUUSD", embed=True),
         }
         await store.add_signal(rec)
 
-    return {"configured": True, "result": result, "mode": mode, "htf": htf, "ltf": ltf}
+    return {
+        "configured": True, "result": result, "candles_ltf": ltf_norm,
+        "mode": mode, "htf": htf, "ltf": ltf,
+    }
+
+
+@api.get("/analysis/at-time")
+async def analysis_at_time(symbol: str = "XAUUSD", timestamp: str = "",
+                            mode: str = "intraday", window: int = 200) -> Dict[str, Any]:
+    """Replay SMC analysis at a specific historical timestamp.
+    Returns candles ending at the timestamp + analysis result."""
+    if not metaapi_client.is_configured():
+        return {"configured": False, "error": "MetaApi non configuré.", "result": None, "candles_ltf": []}
+    s = await store.get_settings()
+    htf = s.get("intraday_htf" if mode == "intraday" else "scalping_htf", "H1")
+    ltf = s.get("intraday_ltf" if mode == "intraday" else "scalping_ltf", "M5")
+    try:
+        from datetime import datetime as _dt
+        end_dt = _dt.fromisoformat(timestamp.replace("Z", "+00:00")) if timestamp else None
+        htf_candles = await metaapi_client.get_candles(symbol, htf, end_dt, min(window, 500))
+        ltf_candles = await metaapi_client.get_candles(symbol, ltf, end_dt, min(window, 500))
+    except Exception as e:
+        return {"configured": True, "error": f"{type(e).__name__}: {e}", "result": None, "candles_ltf": []}
+
+    def _norm(arr):
+        out = []
+        for c in arr:
+            t = c.get("time")
+            if hasattr(t, "isoformat"):
+                t = t.isoformat()
+            out.append({
+                "time": t, "open": float(c["open"]), "high": float(c["high"]),
+                "low": float(c["low"]), "close": float(c["close"]),
+            })
+        return out
+
+    htf_norm = _norm(htf_candles)
+    ltf_norm = _norm(ltf_candles)
+    result = analyze(htf_norm, ltf_norm,
+                     fractal_n=int(s.get("fractal_n", 3)),
+                     min_rr=float(s.get("min_rr", 2.0)))
+    return {
+        "configured": True, "result": result, "candles_ltf": ltf_norm,
+        "mode": mode, "htf": htf, "ltf": ltf, "timestamp": timestamp,
+    }
 
 
 @api.get("/signals")

@@ -31,6 +31,8 @@ class StructureEvent:
     kind: Literal["BOS", "CHoCH"]
     direction: Literal["bullish", "bearish"]
     price: float
+    swing_idx: int = -1
+    swing_time: Any = None
 
 
 @dataclass
@@ -41,6 +43,9 @@ class OrderBlock:
     bottom: float
     direction: Literal["bullish", "bearish"]
     time: Any
+    mitigated: bool = False
+    mitigated_idx: int = -1
+    mitigated_time: Any = None
 
 
 @dataclass
@@ -51,6 +56,8 @@ class FVG:
     direction: Literal["bullish", "bearish"]
     time: Any
     filled: bool = False
+    filled_idx: int = -1
+    filled_time: Any = None
 
 
 @dataclass
@@ -119,12 +126,18 @@ def detect_structure(candles: List[Candle], swings: List[Swing]) -> List[Structu
         # Bullish break: close above last confirmed swing high
         if last_high and close > last_high.price:
             kind = "BOS" if bias == "bullish" else "CHoCH"
-            events.append(StructureEvent(idx=i, time=c["time"], kind=kind, direction="bullish", price=last_high.price))
+            events.append(StructureEvent(
+                idx=i, time=c["time"], kind=kind, direction="bullish",
+                price=last_high.price, swing_idx=last_high.idx, swing_time=last_high.time,
+            ))
             bias = "bullish"
             last_high = None  # consume
         elif last_low and close < last_low.price:
             kind = "BOS" if bias == "bearish" else "CHoCH"
-            events.append(StructureEvent(idx=i, time=c["time"], kind=kind, direction="bearish", price=last_low.price))
+            events.append(StructureEvent(
+                idx=i, time=c["time"], kind=kind, direction="bearish",
+                price=last_low.price, swing_idx=last_low.idx, swing_time=last_low.time,
+            ))
             bias = "bearish"
             last_low = None
     return events
@@ -132,43 +145,79 @@ def detect_structure(candles: List[Candle], swings: List[Swing]) -> List[Structu
 
 def detect_order_blocks(candles: List[Candle], events: List[StructureEvent]) -> List[OrderBlock]:
     """The Order Block is the last opposite-color candle before the impulsive
-    move that caused the BOS/CHoCH event."""
+    move that caused the BOS/CHoCH event.
+
+    OB body (top/bottom) is the candle BODY (open/close), not the wicks.
+    Mitigation: a subsequent candle's wick or body re-enters the OB zone.
+    """
     obs: List[OrderBlock] = []
     for ev in events:
         # walk backwards from event idx to find the last opposite candle
         if ev.direction == "bullish":
-            # OB is last bearish candle before impulse
-            for j in range(ev.idx - 1, max(-1, ev.idx - 12), -1):
-                c = candles[j]
-                if c["close"] < c["open"]:
-                    obs.append(OrderBlock(
-                        start_idx=j, end_idx=ev.idx, top=c["high"], bottom=c["low"],
-                        direction="bullish", time=c["time"],
-                    ))
-                    break
+            search = (j for j in range(ev.idx - 1, max(-1, ev.idx - 12), -1)
+                      if candles[j]["close"] < candles[j]["open"])
         else:
-            for j in range(ev.idx - 1, max(-1, ev.idx - 12), -1):
-                c = candles[j]
-                if c["close"] > c["open"]:
-                    obs.append(OrderBlock(
-                        start_idx=j, end_idx=ev.idx, top=c["high"], bottom=c["low"],
-                        direction="bearish", time=c["time"],
-                    ))
+            search = (j for j in range(ev.idx - 1, max(-1, ev.idx - 12), -1)
+                      if candles[j]["close"] > candles[j]["open"])
+        j = next(search, None)
+        if j is None:
+            continue
+        c = candles[j]
+        # body of the candle
+        top = max(c["open"], c["close"])
+        bottom = min(c["open"], c["close"])
+        ob = OrderBlock(
+            start_idx=j, end_idx=ev.idx, top=top, bottom=bottom,
+            direction=ev.direction, time=c["time"],
+        )
+        # Mitigation: scan forward
+        for k in range(j + 1, len(candles)):
+            cand = candles[k]
+            if ob.direction == "bullish":
+                if cand["low"] <= ob.top:  # price came back into OB
+                    ob.mitigated = True
+                    ob.mitigated_idx = k
+                    ob.mitigated_time = cand["time"]
                     break
+            else:
+                if cand["high"] >= ob.bottom:
+                    ob.mitigated = True
+                    ob.mitigated_idx = k
+                    ob.mitigated_time = cand["time"]
+                    break
+        obs.append(ob)
     return obs
 
 
 def detect_fvgs(candles: List[Candle]) -> List[FVG]:
-    """3-candle FVG: gap between c1.high and c3.low (bullish) or c1.low and c3.high (bearish)."""
+    """3-candle FVG: gap between c1.high and c3.low (bullish) or c1.low and c3.high (bearish).
+    Also marks `filled` and `filled_idx` if a subsequent candle closes the gap."""
     fvgs: List[FVG] = []
     for i in range(2, len(candles)):
         c1, c2, c3 = candles[i - 2], candles[i - 1], candles[i]
-        # bullish FVG: c3.low > c1.high
+        fvg: Optional[FVG] = None
         if c3["low"] > c1["high"]:
-            fvgs.append(FVG(idx=i - 1, top=c3["low"], bottom=c1["high"], direction="bullish", time=c2["time"]))
-        # bearish FVG: c3.high < c1.low
+            fvg = FVG(idx=i - 1, top=c3["low"], bottom=c1["high"], direction="bullish", time=c2["time"])
         elif c3["high"] < c1["low"]:
-            fvgs.append(FVG(idx=i - 1, top=c1["low"], bottom=c3["high"], direction="bearish", time=c2["time"]))
+            fvg = FVG(idx=i - 1, top=c1["low"], bottom=c3["high"], direction="bearish", time=c2["time"])
+        if fvg is None:
+            continue
+        # Forward scan for fill
+        for k in range(i + 1, len(candles)):
+            cand = candles[k]
+            if fvg.direction == "bullish":
+                if cand["low"] <= fvg.bottom:
+                    fvg.filled = True
+                    fvg.filled_idx = k
+                    fvg.filled_time = cand["time"]
+                    break
+            else:
+                if cand["high"] >= fvg.top:
+                    fvg.filled = True
+                    fvg.filled_idx = k
+                    fvg.filled_time = cand["time"]
+                    break
+        fvgs.append(fvg)
     return fvgs
 
 

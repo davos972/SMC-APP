@@ -28,6 +28,8 @@ export const endpoints = {
     readAllNotifications: () => api.post("/notifications/read-all"),
     news: (currency = "USD") => api.get(`/news?currency=${currency}`),
     cancelBacktest: (id) => api.delete(`/backtest/${id}`),
+    analysisAtTime: (symbol, timestamp, mode = "intraday") =>
+        api.get(`/analysis/at-time`, { params: { symbol, timestamp, mode } }),
     startBacktest: (payload) => api.post("/backtest", payload),
     getBacktest: (id) => api.get(`/backtest/${id}`),
     listBacktests: () => api.get("/backtests"),

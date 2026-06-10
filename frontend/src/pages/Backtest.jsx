@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Play, History as HistoryIcon, X, Trash2 } from "lucide-react";
 import SegmentedControl from "../components/SegmentedControl";
+import SMCChart from "../components/SMCChart";
 import { endpoints } from "../api/client";
 import { fmtMoney, fmtPct, fmtPrice, fmtDate, fmtTime } from "../lib/format";
 
@@ -20,6 +21,7 @@ export default function Backtest({ settings }) {
     const [polling, setPolling] = useState(false);
     const [history, setHistory] = useState([]);
     const [selectedTrade, setSelectedTrade] = useState(null);
+    const [tradeChart, setTradeChart] = useState({ loading: false, candles: [], analysis: null, error: null });
 
     useEffect(() => {
         endpoints.listBacktests().then(({ data }) => setHistory(data || [])).catch(() => {});
@@ -183,19 +185,32 @@ export default function Backtest({ settings }) {
             )}
 
             {selectedTrade && (
-                <div className="bg-panel border border-bd rounded-card p-4" data-testid="trade-detail">
-                    <div className="flex items-center justify-between mb-2">
-                        <div className="font-semibold">Détail du trade</div>
-                        <button onClick={() => setSelectedTrade(null)} className="text-text-secondary text-sm hover:text-text-primary">Fermer</button>
-                    </div>
-                    <div className="text-sm text-text-secondary leading-relaxed">{selectedTrade.reason}</div>
-                    <div className="grid grid-cols-2 gap-3 mt-3 text-sm">
-                        <div><span className="text-text-secondary">Entrée: </span><span className="num">{fmtPrice(selectedTrade.entry)}</span></div>
-                        <div><span className="text-text-secondary">Sortie: </span><span className="num">{fmtPrice(selectedTrade.exit_price)}</span></div>
-                        <div><span className="text-text-secondary">SL: </span><span className="num text-red">{fmtPrice(selectedTrade.sl)}</span></div>
-                        <div><span className="text-text-secondary">TP: </span><span className="num text-green">{fmtPrice(selectedTrade.tp)}</span></div>
-                    </div>
-                </div>
+                <TradeDetail
+                    trade={selectedTrade}
+                    mode={current?.mode || "intraday"}
+                    symbol={current?.symbol || "XAUUSD"}
+                    chart={tradeChart}
+                    onLoadChart={async () => {
+                        setTradeChart({ loading: true, candles: [], analysis: null, error: null });
+                        try {
+                            const { data } = await endpoints.analysisAtTime(
+                                current?.symbol || "XAUUSD",
+                                selectedTrade.entry_time,
+                                current?.mode || "intraday",
+                            );
+                            if (data?.configured === false) {
+                                setTradeChart({ loading: false, candles: [], analysis: null, error: "MetaApi non configuré." });
+                            } else if (data?.error) {
+                                setTradeChart({ loading: false, candles: [], analysis: null, error: data.error });
+                            } else {
+                                setTradeChart({ loading: false, candles: data.candles_ltf || [], analysis: data.result || null, error: null });
+                            }
+                        } catch (e) {
+                            setTradeChart({ loading: false, candles: [], analysis: null, error: e.message });
+                        }
+                    }}
+                    onClose={() => { setSelectedTrade(null); setTradeChart({ loading: false, candles: [], analysis: null, error: null }); }}
+                />
             )}
 
             {/* History */}
@@ -299,6 +314,42 @@ function MetricCard({ label, value, accent = "default" }) {
         <div className="bg-bg rounded-xl border border-bd p-3">
             <div className="text-[9px] uppercase font-bold tracking-widest text-text-secondary">{label}</div>
             <div className={`num text-lg font-bold mt-1 ${colors[accent]}`}>{value ?? "—"}</div>
+        </div>
+    );
+}
+
+function TradeDetail({ trade, mode, symbol, chart, onLoadChart, onClose }) {
+    useEffect(() => {
+        if (trade?.entry_time) {
+            onLoadChart();
+        }
+    }, [trade?.id, trade?.entry_time, onLoadChart]);
+
+    return (
+        <div className="bg-panel border border-bd rounded-card p-4" data-testid="trade-detail">
+            <div className="flex items-center justify-between mb-2">
+                <div className="font-semibold">
+                    {trade.side?.toUpperCase()} {symbol} —{" "}
+                    <span className={trade.pnl >= 0 ? "text-green" : "text-red"}>
+                        {trade.pnl >= 0 ? "+" : ""}{trade.pnl.toFixed(2)}
+                    </span>
+                </div>
+                <button onClick={onClose} className="text-text-secondary text-sm hover:text-text-primary" data-testid="close-trade-detail">Fermer</button>
+            </div>
+            <div className="text-sm text-text-secondary leading-relaxed mb-3">{trade.reason}</div>
+            <div className="grid grid-cols-2 gap-3 mb-3 text-sm">
+                <div><span className="text-text-secondary">Entrée: </span><span className="num">{fmtPrice(trade.entry)}</span></div>
+                <div><span className="text-text-secondary">Sortie: </span><span className="num">{fmtPrice(trade.exit_price)}</span></div>
+                <div><span className="text-text-secondary">SL: </span><span className="num text-red">{fmtPrice(trade.sl)}</span></div>
+                <div><span className="text-text-secondary">TP: </span><span className="num text-green">{fmtPrice(trade.tp)}</span></div>
+                <div className="col-span-2"><span className="text-text-secondary">Entrée le: </span><span className="num">{trade.entry_time}</span></div>
+            </div>
+            <SMCChart
+                candles={chart.candles}
+                analysis={chart.analysis}
+                errorMessage={chart.error || (chart.loading ? "Chargement de l'analyse SMC…" : null)}
+                height={260}
+            />
         </div>
     );
 }

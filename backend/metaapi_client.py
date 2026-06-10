@@ -72,21 +72,26 @@ class MetaApiWrapper:
             try:
                 from metaapi_cloud_sdk import MetaApi  # type: ignore
                 self._api = MetaApi(self._token)
-                self._account = await self._api.metatrader_account_api.get_account(self._account_id)
-                # Ensure account is deployed and connected
+                self._account = await asyncio.wait_for(
+                    self._api.metatrader_account_api.get_account(self._account_id),
+                    timeout=20.0,
+                )
                 state = getattr(self._account, "state", None)
                 if state and state in ("UNDEPLOYED", "DEPLOYING"):
                     try:
-                        await self._account.deploy()
+                        await asyncio.wait_for(self._account.deploy(), timeout=30.0)
                     except Exception as e:
                         logger.warning("deploy() failed: %s", e)
                 try:
-                    await self._account.wait_connected()
+                    await asyncio.wait_for(self._account.wait_connected(), timeout=30.0)
                 except Exception as e:
                     logger.warning("wait_connected timeout: %s", e)
                 self._connection = self._account.get_rpc_connection()
-                await self._connection.connect()
-                await self._connection.wait_synchronized()
+                await asyncio.wait_for(self._connection.connect(), timeout=20.0)
+                try:
+                    await asyncio.wait_for(self._connection.wait_synchronized(), timeout=30.0)
+                except asyncio.TimeoutError:
+                    logger.warning("wait_synchronized timeout — proceeding anyway (RPC is usable)")
                 self._connected = True
                 self._last_error = None
                 logger.info("MetaApi connected: %s", self._account_id)
