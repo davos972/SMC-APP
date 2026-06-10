@@ -1,56 +1,48 @@
-import { useEffect } from "react";
-import "@/App.css";
+import React, { useEffect, useState, useCallback } from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
-import axios from "axios";
-import { HOME } from "@/constants/testIds";
-
-const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
-const API = `${BACKEND_URL}/api`;
-
-const Home = () => {
-  const helloWorldApi = async () => {
-    try {
-      const response = await axios.get(`${API}/`);
-      console.log(response.data.message);
-    } catch (e) {
-      console.error(e, `errored out requesting / api`);
-    }
-  };
-
-  useEffect(() => {
-    helloWorldApi();
-  }, []);
-
-  return (
-    <div>
-      <header className="App-header">
-        <a
-          data-testid={HOME.emergentLink}
-          className="App-link"
-          href="https://emergent.sh"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <img src="https://avatars.githubusercontent.com/in/1201222?s=120&u=2686cf91179bbafbc7a71bfbc43004cf9ae1acea&v=4" />
-        </a>
-        <p className="mt-5">Building something incredible ~!</p>
-      </header>
-    </div>
-  );
-};
+import { Toaster } from "sonner";
+import AppShell from "./components/AppShell";
+import Dashboard from "./pages/Dashboard";
+import Backtest from "./pages/Backtest";
+import Stats from "./pages/Stats";
+import Settings from "./pages/Settings";
+import { endpoints } from "./api/client";
 
 function App() {
-  return (
-    <div className="App">
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Home />}>
-            <Route index element={<Home />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-    </div>
-  );
+    const [settings, setSettings] = useState(null);
+    const [botState, setBotState] = useState(null);
+
+    const refresh = useCallback(async () => {
+        try {
+            const [s, b] = await Promise.all([endpoints.settings(), endpoints.botState()]);
+            setSettings(s.data);
+            setBotState(b.data);
+        } catch (e) {
+            console.error(e);
+        }
+    }, []);
+
+    useEffect(() => {
+        refresh();
+        const t = setInterval(refresh, 4000);
+        return () => clearInterval(t);
+    }, [refresh]);
+
+    return (
+        <BrowserRouter>
+            <AppShell botState={botState} settings={settings}>
+                <Routes>
+                    <Route path="/" element={<Dashboard botState={botState} settings={settings} refresh={refresh} />} />
+                    <Route path="/backtest" element={<Backtest settings={settings} />} />
+                    <Route path="/stats" element={<Stats />} />
+                    <Route path="/settings" element={<Settings settings={settings} refresh={refresh} />} />
+                </Routes>
+            </AppShell>
+            <Toaster theme="dark" position="top-center" toastOptions={{
+                style: { background: "#151B24", border: "1px solid #242E3D", color: "#E9ECF2" },
+            }} />
+        </BrowserRouter>
+    );
 }
 
 export default App;

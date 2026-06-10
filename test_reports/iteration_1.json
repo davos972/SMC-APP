@@ -1,0 +1,48 @@
+{
+  "summary": "First-pass backend regression for GoldFlow SMC in degraded mode (no MetaApi token). Wrote pytest suite covering every endpoint from the request + a unit test of the shared smc.analyze() engine. 25/25 tests pass after resetting fake credentials persisted in MongoDB between sub-tests. All endpoints return clean responses in degraded mode: no 500s, no simulated data, clear configured=false flags, and error messages mention 'MetaApi non configuré' where required.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "PUT /api/settings", "issue": "When a valid token+account_id is stored but later only the token is cleared (via direct DB write), metaapi_client.is_configured() remains True in-process until backend restart. The configure() call in startup is the only sync point. Consider exposing a clear/disconnect endpoint or watching settings updates so the API truly reflects 'degraded' state without restart."},
+      {"endpoint": "GET /api/settings", "issue": "Raw key 'metaapi_token' is removed but 'metaapi_token_masked' is added only when token is non-empty. Consider always returning the masked field (null when empty) for a stable schema for the frontend."},
+      {"endpoint": "POST /api/backtest", "issue": "Backtest 'error' message in degraded mode is set by run_backtest_task with the literal string 'MetaApi non configuré — impossible…' (good). However, if is_configured() is True but the connection fails (e.g. invalid token), the error message bubbles up the raw MetaApi SDK string ('Failed to authorize user due to invalid auth-token header...'). Wrap that in a friendlier message such as 'Connexion MetaApi échouée: <detail>' for the UI."},
+      {"endpoint": "POST /api/metaapi/test-connection", "issue": "Returns 200 in all cases. That is intentional but the frontend should rely on the `ok` field — document this convention so callers don't rely on HTTP status."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Consider exposing an admin endpoint or PUT-settings path that detects token clearing/replacement and calls metaapi_client.disconnect()+reset is_configured() in-process (currently only re-configures on non-empty token).",
+    "Wrap raw MetaApi SDK error strings in /api/backtest, /api/account, /api/positions, /api/price, /api/candles, /api/analysis/run before returning to the client.",
+    "Stabilise the GET /api/settings response: always include 'metaapi_token_masked' (null when no token) to simplify frontend logic.",
+    "Document API conventions: many endpoints return 200 with {configured:false, error:...} — this is by design but should be in the contract for the frontend team."
+  ],
+  "critical_code_review_comments": [
+    "smc.py engine is correctly shared between live and backtest paths (backtest.py imports smc.analyze). Good. Engine returns all expected keys and handles insufficient candles gracefully.",
+    "server.py is 493 lines — acceptable, but the 'backtest task' function _run_backtest_task is ~80 lines with chunked candle fetch + filtering + progress callback. Consider extracting candle history fetch into metaapi_client (separation of concerns).",
+    "store.py correctly excludes Mongo _id via projection in list operations. Good.",
+    "All endpoints use async/await consistently.",
+    "Pydantic validation is used (SettingsPayload, BotStartPayload, BacktestPayload) — good.",
+    "CORSMiddleware is mounted AFTER include_router. Order is fine in FastAPI but conventionally added before — minor style only.",
+    "No emergent llm key or third-party AI integrations involved here; pure trading-bot backend.",
+    "MetaApi state is held in a module-level singleton (metaapi_client). is_configured() persists across requests; if the user clears the token via PUT /api/settings but provides no new token, the in-process client remains configured. Consider auto-disconnect when token is set to empty (note: current code 'pops' empty token from updates to avoid wiping, which is desirable per the requirement — but ambiguity arises if users want to revert; add explicit DELETE endpoint)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/__init__.py",
+    "/app/backend/tests/backend_test.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "N/A (skipped per request)"},
+  "test_credentials": "None required — app intentionally operates without MetaApi token.",
+  "seed_data_creation": "Tests create transient settings updates (account_type=real then reverted to demo), backtest records, and notifications. A final cleanup step clears settings.metaapi_token, signals, notifications, backtests collections; backend restarted to reset in-process MetaApi state.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "MetaApi token/account_id stored in Mongo db.settings ({_id:'global'}) survives backend restarts and is loaded on startup, calling configure(). The configure() call is non-blocking and lazy — it only succeeds at the SDK initialization step, so 'is_configured' becomes True even with an invalid token. This makes test ordering important: any test that sets a token must run last (TestZTokenPreservation). The cleanup at end-of-session manually wipes the DB and restarts backend. If tests are re-run on a polluted DB, reset settings via: db.settings.update_one({'_id':'global'},{'$set':{'metaapi_token':'','metaapi_account_id':''}}) then `sudo supervisorctl restart backend`. All 25 tests are green in degraded mode.",
+  "rca of the issue": "Two initial test failures (test_bot_start_without_metaapi, test_backtest_lifecycle_degraded) were caused by an in-test setup that persisted a fake MetaApi token before those tests ran, putting the in-process metaapi_client into 'configured-but-broken' state. The app code itself is correct: degraded-mode responses are returned only when is_configured() returns False. Mitigated by moving the token-mutation test to the end of the suite, by clearing Mongo state at start, and by restarting the backend before the run. No application-side fix required, though minor improvements suggested in action_items."
+}
