@@ -26,8 +26,23 @@ export default function Settings({ settings, refresh }) {
     const [showRealModal, setShowRealModal] = useState(false);
     const [token, setToken] = useState("");
     const [connectionStatus, setConnectionStatus] = useState(null);
+    const [connectionError, setConnectionError] = useState("");
+    const [metaapiLiveStatus, setMetaapiLiveStatus] = useState(null);
 
     useEffect(() => { if (settings) setLocal({ ...settings }); }, [settings]);
+
+    useEffect(() => {
+        let id;
+        const poll = async () => {
+            try {
+                const { data } = await endpoints.metaapiStatus();
+                setMetaapiLiveStatus(data);
+            } catch {}
+        };
+        poll();
+        id = setInterval(poll, 5000);
+        return () => clearInterval(id);
+    }, []);
 
     const set = (k, v) => setLocal((s) => ({ ...s, [k]: v }));
 
@@ -52,15 +67,26 @@ export default function Settings({ settings, refresh }) {
 
     const testConnection = async () => {
         setConnectionStatus("testing");
+        setConnectionError("");
         try {
             const { data } = await endpoints.testConnection();
             setConnectionStatus(data.ok ? "ok" : "error");
             if (data.ok) toast.success("Connexion MetaApi réussie");
-            else toast.error(data.error || "Échec de connexion");
-        } catch {
+            else {
+                const msg = data.error || "Échec de connexion";
+                setConnectionError(msg);
+                toast.error(msg);
+            }
+        } catch (e) {
             setConnectionStatus("error");
+            const msg = e?.response?.data?.detail || e?.message || "Timeout ou erreur réseau";
+            setConnectionError(msg);
             toast.error("Échec de connexion");
         }
+        try {
+            const { data } = await endpoints.metaapiStatus();
+            setMetaapiLiveStatus(data);
+        } catch {}
     };
 
     if (!local) return <div className="text-center py-12 text-text-secondary">Chargement…</div>;
@@ -127,12 +153,64 @@ export default function Settings({ settings, refresh }) {
                         <span>{saving ? "…" : "Sauvegarder"}</span>
                     </button>
                     <button onClick={testConnection}
-                            className="px-4 py-3 border border-bd rounded-xl text-text-primary hover:border-gold/50 transition-colors flex items-center gap-2"
+                            disabled={connectionStatus === "testing"}
+                            className="px-4 py-3 border border-bd rounded-xl text-text-primary hover:border-gold/50 transition-colors flex items-center gap-2 disabled:opacity-60"
                             data-testid="test-connection-button">
-                        {connectionStatus === "ok" ? <CheckCircle2 className="w-4 h-4 text-green" /> : <Plug className="w-4 h-4" />}
+                        {connectionStatus === "testing"
+                            ? <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
+                            : connectionStatus === "ok"
+                            ? <CheckCircle2 className="w-4 h-4 text-green" />
+                            : <Plug className="w-4 h-4" />}
                         <span className="text-sm">Tester</span>
                     </button>
                 </div>
+
+                {/* Bloc de statut de connexion */}
+                {connectionStatus === "testing" && (
+                    <div className="text-xs bg-gold/10 border border-gold/30 text-gold rounded-xl p-3 flex items-start gap-2">
+                        <div className="w-3.5 h-3.5 border-2 border-gold border-t-transparent rounded-full animate-spin flex-shrink-0 mt-0.5" />
+                        <div>
+                            <div className="font-medium">Connexion en cours…</div>
+                            <div className="opacity-75 mt-0.5">Le premier démarrage peut prendre jusqu&apos;à 2 minutes, patience.</div>
+                        </div>
+                    </div>
+                )}
+                {connectionStatus === "ok" && (
+                    <div className="text-xs bg-green/10 border border-green/30 text-green rounded-xl p-3 flex items-center gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span>Connecté à MetaApi avec succès.</span>
+                    </div>
+                )}
+                {connectionStatus === "error" && (
+                    <div className="text-xs bg-red/10 border border-red/30 text-red rounded-xl p-3 flex items-start gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+                        <div>
+                            <div className="font-medium">Connexion échouée</div>
+                            {connectionError && (
+                                <div className="opacity-80 mt-0.5 font-mono text-[10px] break-all">{connectionError}</div>
+                            )}
+                        </div>
+                    </div>
+                )}
+                {!connectionStatus && metaapiLiveStatus?.last_error && (
+                    <div className="text-xs bg-red/10 border border-red/30 text-red rounded-xl p-3 flex items-start gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+                        <div>
+                            <div className="font-medium">Dernière erreur MetaApi</div>
+                            <div className="opacity-80 mt-0.5 font-mono text-[10px] break-all">{metaapiLiveStatus.last_error}</div>
+                        </div>
+                    </div>
+                )}
+                {!connectionStatus && metaapiLiveStatus?.account_state && !metaapiLiveStatus?.last_error && (
+                    <div className={`text-xs rounded-xl p-2.5 flex items-center gap-2 border ${
+                        metaapiLiveStatus.connected
+                            ? "bg-green/10 border-green/30 text-green"
+                            : "border-bd text-text-secondary"
+                    }`}>
+                        <div className={`w-2 h-2 rounded-full flex-shrink-0 ${metaapiLiveStatus.connected ? "bg-green" : "bg-text-secondary"}`} />
+                        <span>État : {metaapiLiveStatus.account_state}</span>
+                    </div>
+                )}
             </Section>
 
             {/* Mode */}

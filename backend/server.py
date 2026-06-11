@@ -46,9 +46,12 @@ api = APIRouter(prefix="/api")
 @app.on_event("startup")
 async def _on_startup() -> None:
     s = await store.get_settings()
-    if s.get("metaapi_token") and s.get("metaapi_account_id"):
+    # Use DB values if present, otherwise fall back to environment variables
+    token = s.get("metaapi_token") or os.getenv("METAAPI_TOKEN", "")
+    account_id = s.get("metaapi_account_id") or os.getenv("METAAPI_ACCOUNT_ID", "")
+    if token and account_id:
         try:
-            await metaapi_client.configure(s["metaapi_token"], s["metaapi_account_id"])
+            await metaapi_client.configure(token, account_id)
         except Exception as e:
             logger.warning("MetaApi configure failed: %s", e)
     # Recover orphaned backtests (running/pending from a previous process)

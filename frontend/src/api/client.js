@@ -8,16 +8,23 @@ export const api = axios.create({
     timeout: 30000,
 });
 
+// Long-timeout instance for operations that can take several minutes
+// (MetaApi reconnection, candle downloads, backtest launch)
+export const apiLong = axios.create({
+    baseURL: API,
+    timeout: 300000,
+});
+
 export const endpoints = {
     health: () => api.get("/health"),
     settings: () => api.get("/settings"),
     updateSettings: (updates) => api.put("/settings", { updates }),
     metaapiStatus: () => api.get("/metaapi/status"),
-    testConnection: () => api.post("/metaapi/test-connection"),
+    testConnection: () => apiLong.post("/metaapi/test-connection"),
     account: () => api.get("/account"),
     positions: () => api.get("/positions"),
     price: (sym) => api.get(`/price/${sym}`),
-    candles: (sym, tf, limit = 200) => api.get(`/candles/${sym}`, { params: { timeframe: tf, limit } }),
+    candles: (sym, tf, limit = 200) => apiLong.get(`/candles/${sym}`, { params: { timeframe: tf, limit } }),
     botStart: () => api.post("/bot/start"),
     botStop: () => api.post("/bot/stop"),
     botState: () => api.get("/bot/state"),
@@ -30,7 +37,7 @@ export const endpoints = {
     cancelBacktest: (id) => api.delete(`/backtest/${id}`),
     analysisAtTime: (symbol, timestamp, mode = "intraday") =>
         api.get(`/analysis/at-time`, { params: { symbol, timestamp, mode } }),
-    startBacktest: (payload) => api.post("/backtest", payload),
+    startBacktest: (payload) => apiLong.post("/backtest", payload),
     getBacktest: (id) => api.get(`/backtest/${id}`),
     listBacktests: () => api.get("/backtests"),
     stats: () => api.get("/stats"),
