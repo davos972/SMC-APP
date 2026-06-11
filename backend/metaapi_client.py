@@ -31,6 +31,7 @@ class MetaApiWrapper:
         self._connection = None
         self._last_error: Optional[str] = None
         self._connected: bool = False
+        self._account_state: Optional[str] = None
         self._connect_lock = asyncio.Lock()
 
     def is_configured(self) -> bool:
@@ -42,6 +43,7 @@ class MetaApiWrapper:
             "connected": self._connected,
             "last_error": self._last_error,
             "account_id": (self._account_id[:6] + "…") if self._account_id else None,
+            "account_state": self._account_state,
         }
 
     async def configure(self, token: str, account_id: str) -> None:
@@ -51,6 +53,7 @@ class MetaApiWrapper:
             self._account_id = account_id.strip() or None
             self._last_error = None
             self._connected = False
+            self._account_state = None
             self._api = None
             self._account = None
             self._connection = None
@@ -77,22 +80,27 @@ class MetaApiWrapper:
                     timeout=20.0,
                 )
                 state = getattr(self._account, "state", None)
+                self._account_state = state
                 if state and state in ("UNDEPLOYED", "DEPLOYING"):
+                    self._account_state = "DEPLOYING"
                     try:
-                        await asyncio.wait_for(self._account.deploy(), timeout=30.0)
+                        await asyncio.wait_for(self._account.deploy(), timeout=240.0)
                     except Exception as e:
                         logger.warning("deploy() failed: %s", e)
+                self._account_state = "CONNECTING"
                 try:
-                    await asyncio.wait_for(self._account.wait_connected(), timeout=30.0)
+                    await asyncio.wait_for(self._account.wait_connected(), timeout=240.0)
                 except Exception as e:
                     logger.warning("wait_connected timeout: %s", e)
                 self._connection = self._account.get_rpc_connection()
-                await asyncio.wait_for(self._connection.connect(), timeout=20.0)
+                await asyncio.wait_for(self._connection.connect(), timeout=60.0)
+                self._account_state = "SYNCHRONIZING"
                 try:
                     await asyncio.wait_for(self._connection.wait_synchronized(), timeout=30.0)
                 except asyncio.TimeoutError:
                     logger.warning("wait_synchronized timeout — proceeding anyway (RPC is usable)")
                 self._connected = True
+                self._account_state = "CONNECTED"
                 self._last_error = None
                 logger.info("MetaApi connected: %s", self._account_id)
             except Exception as e:
